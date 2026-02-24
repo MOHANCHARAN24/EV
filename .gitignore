@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+venv/
+.env
+*.env
+
+# Database
+*.db
+*.sqlite3
+
+# Trained models (large binary files)
+services/forecast/trained_models/*.pt
+services/forecast/trained_models/*.pkl
+services/forecast/trained_models/*.joblib
+
+# Data (can be regenerated)
+data/synthetic/*.csv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Logs
+*.log

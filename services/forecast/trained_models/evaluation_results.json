@@ -1,0 +1,23 @@
+{
+  "baseline": {
+    "rmse": 190.83842593550617,
+    "mae": 155.1059375,
+    "model": "baseline_persistence",
+    "training_time_s": 0.0
+  },
+  "arima": {
+    "rmse": 107.8771536936054,
+    "mae": 89.31127595900831,
+    "model": "arima",
+    "training_time_s": 16.116
+  },
+  "lstm": {
+    "rmse": 26.70836239355593,
+    "mae": 18.40154835065206,
+    "model": "lstm",
+    "training_time_s": 867.661
+  },
+  "best_model": "lstm",
+  "evaluation_horizon_steps": 96,
+  "evaluation_horizon_hours": 24.0
+}
