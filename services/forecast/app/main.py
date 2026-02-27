@@ -104,6 +104,8 @@ class ForecastResponse(BaseModel):
     horizon_hours: float
     predictions: list
     timestamps: list
+    lower_bounds: Optional[list] = None
+    upper_bounds: Optional[list] = None
 
 
 async def fetch_latest_data(n: int = 96):
@@ -147,13 +149,13 @@ async def get_forecast(
     
     try:
         if model == "baseline":
-            predictions = baseline_model.predict(power_series, horizon)
+            res = baseline_model.predict_with_interval(power_series, horizon)
         
         elif model == "arima":
             if arima_model.model is None:
                 # Quick fit on available data
                 arima_model.train(power_series)
-            predictions = arima_model.predict(horizon)
+            res = arima_model.predict_with_interval(horizon)
         
         elif model == "lstm":
             if lstm_model.model is None:
@@ -165,17 +167,27 @@ async def get_forecast(
             temps = [float(d.get("avg_temperature_c", 20.0)) for d in history]
             
             features = lstm_model.prepare_features(power_series, hours, is_weekend, temps)
-            predictions = lstm_model.predict(features)
-            
-            # If horizon differs from model's built-in horizon, truncate or extend
-            if len(predictions) > horizon:
-                predictions = predictions[:horizon]
-            elif len(predictions) < horizon:
-                # Extend with last predicted value
-                predictions.extend([predictions[-1]] * (horizon - len(predictions)))
+            res = lstm_model.predict_with_interval(features)
         
         else:
             raise HTTPException(status_code=400, detail=f"Unknown model: {model}")
+            
+        # Parse result dictionary
+        predictions = res["predictions"]
+        lower_bounds = res["confidence_low"]
+        upper_bounds = res["confidence_high"]
+        
+        # If horizon differs from model's built-in horizon, truncate or extend
+        def _adjust(lst, target):
+            if len(lst) > target:
+                return lst[:target]
+            elif len(lst) < target:
+                return lst + [lst[-1]] * (target - len(lst))
+            return lst
+            
+        predictions = _adjust(predictions, horizon)
+        lower_bounds = _adjust(lower_bounds, horizon)
+        upper_bounds = _adjust(upper_bounds, horizon)
     
     except HTTPException:
         raise
@@ -193,6 +205,8 @@ async def get_forecast(
         horizon_hours=len(predictions) * 15 / 60,
         predictions=predictions,
         timestamps=timestamps,
+        lower_bounds=lower_bounds,
+        upper_bounds=upper_bounds,
     )
 
 
@@ -203,3 +217,29 @@ async def model_metrics():
         with open(RESULTS_FILE, "r") as f:
             return json.load(f)
     return {"message": "No evaluation results found. Run training first."}
+
+
+@app.get("/explain")
+async def get_explanation():
+    """Get SHAP feature importance for the latest forecast."""
+    history = await fetch_latest_data(n=96)
+    
+    if not history:
+        raise HTTPException(status_code=503, detail="No historical data available")
+        
+    if lstm_model.model is None:
+        raise HTTPException(status_code=503, detail="LSTM model not trained")
+        
+    power_series = [float(d.get("total_power_kw", 0)) for d in history]
+    hours = [int(d.get("hour_of_day", 0)) for d in history]
+    is_weekend = [bool(d.get("is_weekend", False)) for d in history]
+    temps = [float(d.get("avg_temperature_c", 20.0)) for d in history]
+    
+    features = lstm_model.prepare_features(power_series, hours, is_weekend, temps)
+    
+    try:
+        explanation = lstm_model.explain(features)
+        return {"feature_importance": explanation, "generated_at": datetime.utcnow().isoformat()}
+    except Exception as e:
+        logger.error(f"Explanation error: {e}")
+        raise HTTPException(status_code=500, detail=f"Explanation failed: {str(e)}")

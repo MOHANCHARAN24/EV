@@ -172,9 +172,10 @@ def api_get(url: str, params: dict = None, timeout: float = 8.0):
 current_load = api_get(f"{INGESTION_URL}/current-load")
 history = api_get(f"{INGESTION_URL}/history", params={"limit": 500, "aggregate": True})
 forecast = api_get(f"{FORECAST_URL}/forecast", params={"model": "lstm", "horizon": 96})
-risk = api_get(f"{LOAD_MANAGER_URL}/risk-assessment")
-recs = api_get(f"{LOAD_MANAGER_URL}/recommendations")
+risk = api_get(f"{LOAD_MANAGER_URL}/risk-assessment", timeout=20.0)
+recs = api_get(f"{LOAD_MANAGER_URL}/recommendations", timeout=20.0)
 model_metrics = api_get(f"{FORECAST_URL}/model-metrics")
+explanation_data = api_get(f"{FORECAST_URL}/explain", timeout=20.0)
 
 # Derived values
 total_load = current_load.get("total_load_kw", 0) if current_load else 0
@@ -269,8 +270,27 @@ with chart_col:
     if forecast and forecast.get("predictions"):
         pred = forecast["predictions"]
         ts = forecast.get("timestamps", [])
+        lower = forecast.get("lower_bounds")
+        upper = forecast.get("upper_bounds")
+        
         if ts:
             fc_df = pd.DataFrame({"timestamp": pd.to_datetime(ts), "predicted_kw": pred})
+            
+            if lower and upper:
+                # Add confidence interval (shaded region)
+                x_concat = fc_df["timestamp"].tolist() + fc_df["timestamp"].tolist()[::-1]
+                y_concat = upper + lower[::-1]
+                fig.add_trace(go.Scatter(
+                    x=x_concat,
+                    y=y_concat,
+                    fill='toself',
+                    fillcolor='rgba(255, 107, 107, 0.15)',
+                    line=dict(color='rgba(255,255,255,0)'),
+                    name="95% Confidence Interval",
+                    showlegend=True,
+                    hoverinfo="skip"
+                ))
+            
             fig.add_trace(go.Scatter(
                 x=fc_df["timestamp"], y=fc_df["predicted_kw"],
                 mode="lines", name="LSTM Forecast",
@@ -307,6 +327,50 @@ with chart_col:
     )
 
     st.plotly_chart(fig, use_container_width=True)
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    # SHAP Explainability Section
+    st.markdown("<div style='height: 16px'></div>", unsafe_allow_html=True)
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">🔍 Explainable AI (SHAP) — Forecast Drivers</div>', unsafe_allow_html=True)
+    
+    if explanation_data and "feature_importance" in explanation_data:
+        feat_imp = explanation_data["feature_importance"]
+        
+        labels = list(feat_imp.keys())
+        values = list(feat_imp.values())
+        
+        friendly_names = {
+            "historical_load": "Recent Load (kW)",
+            "time_of_day": "Time of Day",
+            "day_type": "Day of Week",
+            "temperature": "Temperature (°C)"
+        }
+        labels = [friendly_names.get(l, l.replace("_", " ").title()) for l in labels]
+        
+        shap_fig = go.Figure(data=[go.Pie(
+            labels=labels, 
+            values=values, 
+            hole=.6,
+            marker_colors=["#3498db", "#9b59b6", "#f1c40f", "#e74c3c"],
+            textinfo='label+percent',
+            textposition='outside',
+            textfont=dict(color='rgba(255,255,255,0.8)', size=11),
+            hoverinfo='label+percent'
+        )])
+        shap_fig.update_layout(
+            height=200, 
+            margin=dict(l=20, r=20, t=20, b=20),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            showlegend=False,
+            annotations=[dict(text='SHAP', x=0.5, y=0.5, font_size=16, showarrow=False, font_color='white')]
+        )
+        st.plotly_chart(shap_fig, use_container_width=True)
+        st.markdown("<p style='font-size: 0.8em; color: rgba(255,255,255,0.4); text-align: center; margin-top: -10px;'>SHAP values indicate how much each feature contributes to the LSTM's current forecast vs the baseline.</p>", unsafe_allow_html=True)
+    else:
+        st.info("Loading Explainable AI data...")
+        
     st.markdown('</div>', unsafe_allow_html=True)
 
 # ── Right Panel: Gauge + Recommendations ──

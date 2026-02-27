@@ -52,9 +52,9 @@ Navigate to **http://localhost:8501**
 
 | Model | Type | RMSE | Purpose |
 |-------|------|------|---------|
-| Baseline | Persistence | Floor | Error benchmark |
-| ARIMA | SARIMA | Moderate | Statistical baseline |
-| LSTM | 2-layer, 64 hidden | Best | Primary forecast |
+| Baseline | Persistence | Floor | Error benchmark with historical volatility tracking |
+| ARIMA | SARIMA | Moderate | Statistical baseline with confidence intervals |
+| LSTM | 2-layer, 64 hidden | Best | Primary forecast with explicit SHAP Explainability and Monte Carlo Dropout (Probabilistic Forecasting bounds) |
 
 ## Project Structure
 
