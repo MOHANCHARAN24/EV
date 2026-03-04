@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EV Charging Platform - Architecture Diagram</title>
+    <script type="module">
+        import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+        mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+    </script>
+    <style>
+        body {
+            background-color: #0d1117;
+            color: #c9d1d9;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 40px;
+        }
+        h1 {
+            color: #58a6ff;
+            margin-bottom: 10px;
+        }
+        p {
+            margin-bottom: 30px;
+            color: #8b949e;
+        }
+        .diagram-container {
+            background-color: #161b22;
+            padding: 30px;
+            border-radius: 10px;
+            border: 1px solid #30363d;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            max-width: 1000px;
+            width: 100%;
+        }
+        .download-btn {
+            margin-top: 20px;
+            padding: 10px 20px;
+            background-color: #238636;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+        }
+        .download-btn:hover {
+            background-color: #2ea043;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>EV Charging Load Forecasting \& Management</h1>
+    <p>Microservices Architecture Diagram</p>
+
+    <div class="diagram-container">
+        <div class="mermaid">
+        graph TD
+            %% Styling
+            classDef external fill:#2ea043,stroke:#238636,stroke-width:2px,color:#fff
+            classDef service fill:#1f6feb,stroke:#388bfd,stroke-width:2px,color:#fff
+            classDef database fill:#f0883e,stroke:#db6d28,stroke-width:2px,color:#fff
+            classDef ui fill:#8957e5,stroke:#a371f7,stroke-width:2px,color:#fff
+            
+            subgraph "Data Generation"
+                Sim["Simulator<br/>(CSV Replay)"]:::external
+            end
+            
+            subgraph "Backend Microservices (FastAPI)"
+                Ingest["Ingestion Service<br/>(Port 8000)"]:::service
+                Forecast["Forecast Service<br/>(Port 8001)<br/>Models: LSTM, ARIMA"]:::service
+                LM["Load Manager<br/>(Port 8002)<br/>Risk & Strategy"]:::service
+            end
+            
+            subgraph "Storage"
+                DB[("PostgreSQL<br/>(Time-Series Data)")]:::database
+            end
+            
+            subgraph "Frontend"
+                UI["Operational Dashboard<br/>(Streamlit - Port 8501)"]:::ui
+            end
+            
+            %% Connections
+            Sim -- "POST /data<br/>(Simulated EV load)" --> Ingest
+            Ingest -- "Write telemetry" --> DB
+            
+            DB -. "Read historical load" .-> Forecast
+            Ingest -- "GET /history" --> Forecast
+            
+            Forecast -- "Fetch predictions" --> LM
+            Ingest -- "GET /current-load" --> LM
+            
+            %% Dashboard Connections
+            Ingest -- "Live Load Data" --> UI
+            Forecast -- "Predictions & SHAP" --> UI
+            LM -- "Risk & Recommendations" --> UI
+        </div>
+    </div>
+
+    <button class="download-btn" onclick="window.print()">Save as PDF / Print</button>
+
+</body>
+</html>

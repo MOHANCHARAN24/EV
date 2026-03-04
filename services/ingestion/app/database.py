@@ -101,7 +101,8 @@ def insert_charging_data(data_points: List[Dict[str, Any]]) -> int:
 def get_current_load() -> Dict[str, Any]:
     """Get the most recent load reading for each station."""
     with get_cursor() as cur:
-        cur.execute("SELECT MAX(timestamp) as latest FROM charging_data")
+        # Use ORDER BY id DESC to get the truly most-recently simulated timestamp
+        cur.execute("SELECT timestamp FROM charging_data ORDER BY id DESC LIMIT 1")
         row = cur.fetchone()
         if not row or not row[0]:
             return {"timestamp": datetime.utcnow().isoformat(), "total_load_kw": 0.0,
@@ -119,10 +120,10 @@ def get_current_load() -> Dict[str, Any]:
         rows = cur.fetchall()
 
         per_station = {}
-        total = 0.0
         for r in rows:
             per_station[r[0]] = r[1]
-            total += r[1]
+        
+        total = sum(per_station.values())
 
         return {
             "timestamp": latest,

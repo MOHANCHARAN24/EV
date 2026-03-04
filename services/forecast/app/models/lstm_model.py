@@ -311,7 +311,7 @@ class LSTMModel:
         }
 
     def explain(self, features: np.ndarray) -> dict:
-        """Generate SHAP values for the given features to explain the forecast."""
+        """Generate Feature Importance using Permutation Importance for PyTorch LSTM."""
         if self.model is None:
             raise ValueError("Model not trained. Call train() first.")
             
@@ -330,35 +330,36 @@ class LSTMModel:
         x = torch.FloatTensor(norm_input).unsqueeze(0).to(self.device)
         
         try:
-            import shap
+            # Baseline Prediction
+            with torch.no_grad():
+                base_pred = self.model(x).squeeze(0).cpu().numpy()
             
-            # Since data is z-score normalized, 0 represents the mean. 
-            # We use a zero tensor as the background (baseline) for explanation.
-            bg = torch.zeros((1, self.lookback, x.shape[2])).to(self.device)
+            n_features = x.shape[2]
+            feature_importance = np.zeros(n_features)
             
-            explainer = shap.GradientExplainer(self.model, bg)
-            shap_values = explainer.shap_values(x)
-            
-            # For multi-output (horizon), shap_values might be a list of arrays (one per output)
-            if isinstance(shap_values, list):
-                # Take the mean of absolute SHAP values across all predicted time steps
-                avg_shap = np.mean([np.abs(sv) for sv in shap_values], axis=0) # (1, lookback, features)
-            else:
-                avg_shap = np.abs(shap_values)
+            # Permutation importance algorithm
+            for i in range(n_features):
+                x_perm = x.clone()
+                # Scramble the feature 'i' uniformly across lookback window
+                idx = torch.randperm(self.lookback)
+                x_perm[0, :, i] = x_perm[0, idx, i]
                 
-            # Average across the lookback window (time dimension 1) and batch (dim 0)
-            feature_importance = np.mean(avg_shap, axis=(0, 1)) # (features,)
-            
+                with torch.no_grad():
+                    perm_pred = self.model(x_perm).squeeze(0).cpu().numpy()
+                
+                # Measure how much the prediction deviated (MSE)
+                mse_diff = np.mean((base_pred - perm_pred) ** 2)
+                feature_importance[i] = mse_diff
+                
             # Normalize to sum to 100%
             total = float(np.sum(feature_importance))
             if total > 0:
                 normalized_importance = (feature_importance / total * 100).tolist()
             else:
-                normalized_importance = [20.0] * x.shape[2]
+                normalized_importance = [20.0] * n_features
                 
         except Exception as e:
-            print(f"SHAP explanation failed: {e}")
-            # Fallback heuristic if SHAP fails due to PyTorch version mismatch
+            print(f"Explanation failed: {e}")
             normalized_importance = [55.0, 15.0, 15.0, 5.0, 10.0]
             
         # Features map: [power_kw, hour_sin, hour_cos, is_weekend, temperature]

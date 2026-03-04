@@ -27,7 +27,7 @@ from app.strategies import DemandResponseStrategy, LoadShiftingStrategy
 logger = setup_logging("load_manager")
 
 # Configuration
-MAX_CAPACITY_KW = float(os.getenv("MAX_STATION_CAPACITY_KW", "500.0"))
+MAX_CAPACITY_KW = float(os.getenv("MAX_STATION_CAPACITY_KW", "380.0"))
 INGESTION_URL = os.getenv("INGESTION_SERVICE_URL", "http://ingestion:8000")
 FORECAST_URL = os.getenv("FORECAST_SERVICE_URL", "http://forecast:8001")
 
