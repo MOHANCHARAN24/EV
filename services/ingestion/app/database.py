@@ -1,68 +1,80 @@
-"""Database connection and operations — SQLite for local dev, PostgreSQL for Docker."""
-import sqlite3
+"""Database connection and operations — PostgreSQL via psycopg2."""
 import os
 import sys
 from contextlib import contextmanager
 from typing import List, Dict, Any, Optional
-from datetime import datetime, timedelta
+from datetime import datetime
+
+import psycopg2
+import psycopg2.extras
+from dotenv import load_dotenv
+
+load_dotenv()
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from shared.logging_config import setup_logging
 
 logger = setup_logging("ingestion.db")
 
-# Use SQLite for local, PostgreSQL for Docker
-DB_MODE = os.getenv("DB_MODE", "sqlite")
-SQLITE_PATH = os.getenv("SQLITE_PATH", os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
-    "data", "ev_charging.db"
-))
+# --- Connection config ---
+DB_HOST = os.getenv("POSTGRES_HOST", "127.0.0.1")
+DB_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
+DB_NAME = os.getenv("POSTGRES_DB", "ev_charging")
+DB_USER = os.getenv("POSTGRES_USER", "postgres")
+DB_PASS = os.getenv("POSTGRES_PASSWORD", "MOHANCHARAN")
 
 
-def _init_sqlite():
-    """Create SQLite tables if they don't exist."""
-    os.makedirs(os.path.dirname(SQLITE_PATH), exist_ok=True)
-    conn = sqlite3.connect(SQLITE_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS charging_data (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp TEXT NOT NULL,
-            station_id TEXT NOT NULL,
-            power_kw REAL NOT NULL,
-            temperature_c REAL,
-            is_weekend INTEGER NOT NULL DEFAULT 0,
-            hour_of_day INTEGER NOT NULL,
-            created_at TEXT NOT NULL DEFAULT (datetime('now'))
-        )
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_charging_ts ON charging_data(timestamp)
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_charging_station ON charging_data(station_id)
-    """)
-    conn.commit()
-    conn.close()
-    logger.info(f"SQLite database initialized at {SQLITE_PATH}")
+def _get_conn():
+    return psycopg2.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        dbname=DB_NAME,
+        user=DB_USER,
+        password=DB_PASS,
+    )
+
+
+def _init_db():
+    """Create tables and indexes if they don't exist."""
+    conn = _get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS charging_data (
+                    id          SERIAL PRIMARY KEY,
+                    timestamp   TEXT NOT NULL,
+                    station_id  TEXT NOT NULL,
+                    power_kw    REAL NOT NULL,
+                    temperature_c REAL,
+                    is_weekend  INTEGER NOT NULL DEFAULT 0,
+                    hour_of_day INTEGER NOT NULL,
+                    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_charging_ts
+                ON charging_data(timestamp)
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_charging_station
+                ON charging_data(station_id)
+            """)
+        conn.commit()
+        logger.info(f"PostgreSQL database initialized — {DB_NAME}@{DB_HOST}:{DB_PORT}")
+    finally:
+        conn.close()
 
 
 # Initialize on import
-_init_sqlite()
-
-
-def get_connection():
-    """Get a SQLite connection with row factory."""
-    conn = sqlite3.connect(SQLITE_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+_init_db()
 
 
 @contextmanager
 def get_cursor():
-    """Context manager for database cursor."""
-    conn = get_connection()
+    """Context manager that yields a psycopg2 cursor and handles commit/rollback."""
+    conn = _get_conn()
     try:
-        cur = conn.cursor()
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         yield cur
         conn.commit()
     except Exception:
@@ -89,10 +101,11 @@ def insert_charging_data(data_points: List[Dict[str, Any]]) -> int:
                 int(dp.get("hour_of_day", 0)),
             ))
 
-        cur.executemany(
+        psycopg2.extras.execute_many(
+            cur,
             """INSERT INTO charging_data
                (timestamp, station_id, power_kw, temperature_c, is_weekend, hour_of_day)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s)""",
             values,
         )
         return len(values)
@@ -101,28 +114,28 @@ def insert_charging_data(data_points: List[Dict[str, Any]]) -> int:
 def get_current_load() -> Dict[str, Any]:
     """Get the most recent load reading for each station."""
     with get_cursor() as cur:
-        # Use ORDER BY id DESC to get the truly most-recently simulated timestamp
         cur.execute("SELECT timestamp FROM charging_data ORDER BY id DESC LIMIT 1")
         row = cur.fetchone()
-        if not row or not row[0]:
-            return {"timestamp": datetime.utcnow().isoformat(), "total_load_kw": 0.0,
-                    "num_active_stations": 0, "per_station": {}}
+        if not row:
+            return {
+                "timestamp": datetime.utcnow().isoformat(),
+                "total_load_kw": 0.0,
+                "num_active_stations": 0,
+                "per_station": {},
+            }
 
-        latest = row[0]
+        latest = row["timestamp"]
 
         cur.execute(
-            """SELECT station_id, power_kw, timestamp
+            """SELECT station_id, power_kw
                FROM charging_data
-               WHERE timestamp = ?
+               WHERE timestamp = %s
                ORDER BY station_id""",
             (latest,)
         )
         rows = cur.fetchall()
 
-        per_station = {}
-        for r in rows:
-            per_station[r[0]] = r[1]
-        
+        per_station = {r["station_id"]: r["power_kw"] for r in rows}
         total = sum(per_station.values())
 
         return {
@@ -145,9 +158,9 @@ def get_history(
         if aggregate:
             query = """
                 SELECT timestamp,
-                       SUM(power_kw) as total_power_kw,
-                       COUNT(DISTINCT station_id) as num_stations,
-                       AVG(temperature_c) as avg_temperature_c
+                       SUM(power_kw)            AS total_power_kw,
+                       COUNT(DISTINCT station_id) AS num_stations,
+                       AVG(temperature_c)        AS avg_temperature_c
                 FROM charging_data
                 WHERE 1=1
             """
@@ -158,45 +171,42 @@ def get_history(
                 WHERE 1=1
             """
 
-        params = []
+        params: list = []
         if start:
-            query += " AND timestamp >= ?"
+            query += " AND timestamp >= %s"
             params.append(start.isoformat())
         if end:
-            query += " AND timestamp <= ?"
+            query += " AND timestamp <= %s"
             params.append(end.isoformat())
         if station_id and not aggregate:
-            query += " AND station_id = ?"
+            query += " AND station_id = %s"
             params.append(station_id)
 
         if aggregate:
-            query += " GROUP BY timestamp ORDER BY timestamp DESC LIMIT ?"
+            query += " GROUP BY timestamp ORDER BY timestamp DESC LIMIT %s"
         else:
-            query += " ORDER BY timestamp DESC LIMIT ?"
+            query += " ORDER BY timestamp DESC LIMIT %s"
 
         params.append(limit)
         cur.execute(query, params)
-
-        columns = [desc[0] for desc in cur.description]
-        return [dict(zip(columns, row)) for row in cur.fetchall()]
+        return [dict(r) for r in cur.fetchall()]
 
 
 def get_latest_n_aggregate(n: int = 96) -> List[Dict[str, Any]]:
-    """Get the latest N aggregate data points."""
+    """Get the latest N aggregate data points (chronological order)."""
     with get_cursor() as cur:
         cur.execute(
             """SELECT timestamp,
-                      SUM(power_kw) as total_power_kw,
-                      AVG(temperature_c) as avg_temperature_c,
-                      MAX(is_weekend) as is_weekend,
-                      MIN(hour_of_day) as hour_of_day
+                      SUM(power_kw)     AS total_power_kw,
+                      AVG(temperature_c) AS avg_temperature_c,
+                      MAX(is_weekend)   AS is_weekend,
+                      MIN(hour_of_day)  AS hour_of_day
                FROM charging_data
                GROUP BY timestamp
                ORDER BY timestamp DESC
-               LIMIT ?""",
+               LIMIT %s""",
             (n,)
         )
-        columns = [desc[0] for desc in cur.description]
-        rows = [dict(zip(columns, row)) for row in cur.fetchall()]
-        rows.reverse()  # Chronological order
+        rows = [dict(r) for r in cur.fetchall()]
+        rows.reverse()  # Return in chronological order
         return rows
